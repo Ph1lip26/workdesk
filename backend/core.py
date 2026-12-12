@@ -1,3 +1,4 @@
+from queue_store import QueueStore
 import contextlib, datetime, errno, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 
@@ -13,6 +14,30 @@ RAIL_MODULES=('home','douyin','purchases','health')
 ANALYSIS_DEFAULT=('gpt-6.2-sol','low')
 ANALYSIS_REVIEW=('gpt-6.2-astra','medium')
 
+def douyin_models():
+    # Local Codex catalog; never scan credentials or start a model discovery request.
+    path=Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex')/'models_cache.json'
+    try:
+        if path.stat().st_size>8_000_000:return {}
+        models=json.loads(path.read_text(encoding='utf-8'))['models']
+        options={}
+        for item in models:
+            if not isinstance(item,dict) or item.get('visibility')!='list' or 'image' not in (item.get('input_modalities') or []):continue
+            slug=item.get('slug','')
+            if not isinstance(slug,str) or not re.fullmatch('[a-z0-9][a-z0-9._-]{0,79}',slug):continue
+            levels=[x.get('effort') for x in (item.get('supported_reasoning_levels') or []) if isinstance(x,dict)]
+            levels=[x for x in levels if x in ('none','minimal','low','medium','high','xhigh','max','ultra')]
+            if levels:options[slug]=list(dict.fromkeys(levels))
+        return options
+    except (OSError,ValueError,KeyError,TypeError):return {}
+
+def job_choice(value):
+    if value is None:return None
+    if not isinstance(value,dict):raise ValueError('请选择有效的模型与思考强度')
+    m,e=value.get('model'),value.get('effort')
+    if not isinstance(m,str) or not isinstance(e,str) or e not in douyin_models().get(m,[]):raise ValueError('模型或思考强度不可用，请重新打开入库窗口')
+    return m,e
+
 class AnalysisBoundaryError(RuntimeError):
     """Unexpected tool use during read-only analysis."""
 
@@ -20,7 +45,9 @@ class ItemAnalysisError(RuntimeError):
     """Model output failed validation for one item, not the shared model service."""
 
 def should_pause_after_failure(stage,error):
-    return stage=='components' or (stage=='gpt' and not isinstance(error,ItemAnalysisError))
+    if stage=='components' or getattr(error,'errno',None)==errno.ENOSPC:return True
+    if isinstance(error,(ItemAnalysisError,subprocess.TimeoutExpired)):return False
+    return stage=='gpt' and bool(re.search(r'额度不足|限额|登录失效|未登录|未找到.*Codex|quota|rate limit|unauthorized|authentication|usage limit',str(error),re.I))
 
 def rail_order(value):
     if not isinstance(value,list) or len(value)!=len(RAIL_MODULES) or any(not isinstance(x,str) for x in value) or set(value)!=set(RAIL_MODULES):
@@ -89,16 +116,22 @@ def topics(vault=VAULT):
     return sorted(relative(p.parent,vault) for p in root.rglob('_索引.md') if '个人信息' not in p.parts and '错题本' not in p.parts)
 def discover_codex():
     import shutil
-    if CONFIG.get('codex_path') and Path(CONFIG['codex_path']).is_file():return Path(CONFIG['codex_path'])
+    mac=sys.platform=='darwin'
+    if CONFIG.get('codex_path'):
+        tool=Path(CONFIG['codex_path'])
+        if tool.is_file() and (not mac or os.access(tool,os.X_OK)):return tool
+        if mac:raise RuntimeError('已配置的 Codex 不可执行，请在设置中重新选择 Codex.app 或命令行文件')
     found=shutil.which('codex')
     if found:return Path(found)
-    if sys.platform=='darwin':
-        for folder in ('/opt/homebrew/bin','/usr/local/bin'):
+    if mac:
+        for folder in ('/opt/homebrew/bin','/usr/local/bin',Path.home()/'.local/bin',
+                       '/Applications/Codex.app/Contents/Resources',Path.home()/'Applications/Codex.app/Contents/Resources'):
             candidate=Path(folder)/'codex'
             if candidate.is_file() and os.access(candidate,os.X_OK):return candidate
-    base=Path(os.environ.get('LOCALAPPDATA',''))/'OpenAI/Codex/bin'
-    found=sorted(base.glob('*/codex.exe'),key=lambda p:p.stat().st_mtime,reverse=True)
-    if found:return found[0]
+    else:
+        base=Path(os.environ.get('LOCALAPPDATA',''))/'OpenAI/Codex/bin'
+        found=sorted(base.glob('*/codex.exe'),key=lambda p:p.stat().st_mtime,reverse=True)
+        if found:return found[0]
     raise RuntimeError('未找到Codex，请在工作台设置中指定已安装的Codex命令行路径并登录')
 
 def source_ids(s):
@@ -146,7 +179,7 @@ def image_manifest(d):
             im.verify()
     return m
 
-class Store:
+class Store(QueueStore):
     def __init__(self,path):
         self.path=Path(path);self.path.parent.mkdir(parents=True,exist_ok=True)
         with self.connect() as c:
@@ -165,6 +198,9 @@ class Store:
             for table in ('videos','folders','membership','jobs'):
                 for event in ('INSERT','UPDATE','DELETE'):
                     c.execute(f'CREATE TRIGGER IF NOT EXISTS state_version_{table}_{event} AFTER {event} ON {table} BEGIN UPDATE state_versions SET revision=revision+1 WHERE id={2 if table=="jobs" else 1}; END')
+            jobcols={r['name'] for r in c.execute('PRAGMA table_info(jobs)')}
+            for col in ('analysis_model','analysis_effort'):
+                if col not in jobcols:c.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             columns={r['name'] for r in c.execute('PRAGMA table_info(videos)')}
             if 'favorite_position' not in columns:
                 c.execute('ALTER TABLE videos ADD COLUMN favorite_position INTEGER')
@@ -174,6 +210,7 @@ class Store:
             if 'published_at' not in columns:c.execute('ALTER TABLE videos ADD COLUMN published_at INTEGER DEFAULT 0')
             if 'position' not in {r['name'] for r in c.execute('PRAGMA table_info(membership)')}:
                 c.execute('ALTER TABLE membership ADD COLUMN position INTEGER')
+            c.execute("UPDATE jobs SET status='cancelled',message='上次已请求取消' WHERE status='running' AND cancel=1")
             c.execute("UPDATE jobs SET status='queued',message='上次运行中断，等待续跑' WHERE status='running'")
     @contextlib.contextmanager
     def connect(self):
@@ -224,19 +261,6 @@ class Store:
                 c.execute('''INSERT INTO membership(folder,video,position) VALUES(?,?,?)
                     ON CONFLICT(folder,video) DO UPDATE SET position=CASE WHEN ? THEN excluded.position ELSE membership.position END''',
                     (fid,vid,position,bool(result.get('folders_complete'))))
-    def enqueue(self,ids):
-        added=[];skipped=[]
-        with self.connect() as c:
-            c.execute('BEGIN IMMEDIATE')
-            for vid in ids:
-                a=c.execute('SELECT * FROM videos WHERE id=?',(vid,)).fetchone()
-                if not a:raise ValueError('视频不在当前列表')
-                old=c.execute("SELECT id FROM jobs WHERE video=? AND status IN ('queued','running','needs_review')",(vid,)).fetchone()
-                if a['note'] or old:skipped.append(vid);continue
-                jid=uuid.uuid4().hex;now=time.time()
-                c.execute('INSERT INTO jobs(id,video,status,stage,message,created,updated) VALUES(?,?,?,?,?,?,?)',(jid,vid,'queued','queued','等待处理',now,now));added.append(jid)
-        return dict(added=added,skipped=skipped)
-
 class BrowserBridge:
     def __init__(self):self.lock=threading.RLock();PRIVATE.mkdir(parents=True,exist_ok=True)
     def owned_worker(self):
@@ -375,14 +399,17 @@ class Service:
             self.note_check='unavailable'
         if start_worker and not self.stop.is_set():threading.Thread(target=self.worker,daemon=True).start()
     def import_local(self):
+        # A download cache must never replace metadata from a newer sync.
+        records=[]
         for p in MEDIA.glob('*/meta.json'):
             m=read_json(p,{})
-            if not re.fullmatch(r'\d{15,22}',str(m.get('aweme_id',''))):continue
-            # Download caches can contain older titles, expired cover URLs and
-            # rounded durations. Startup discovers new records, never overwrites
-            # authoritative metadata already reconciled from the favorites feed.
-            if self.store.rows('SELECT id FROM videos WHERE id=?',(str(m['aweme_id']),)):continue
-            self.store.upsert(dict(id=str(m['aweme_id']),title=m.get('desc',''),author=m.get('author',''),duration=m.get('duration',0),cover=m.get('cover_url') or '',kind=m.get('kind','video')))
+            if not isinstance(m,dict):continue
+            vid=str(m.get('aweme_id',''))
+            if not re.fullmatch(r'\d{15,22}',vid):continue
+            records.append((vid,m.get('desc',''),m.get('author',''),m.get('duration',0),m.get('cover_url') or '',f'https://www.douyin.com/video/{vid}',m.get('kind','video')))
+        if records:
+            with self.store.connect() as c:
+                c.executemany('INSERT OR IGNORE INTO videos(id,title,author,duration,cover,url,kind,favorite,seen) VALUES(?,?,?,?,?,?,?,0,0)',records)
     def verify_vault_binding(self):
         bound=self.store.setting('note_vault')
         if bound and bound!=os.path.normcase(str(self.vault.resolve())):
@@ -518,23 +545,23 @@ class Service:
             if window is not None:
                 if catalog!=revision:
                     saved="(COALESCE(note,'')<>'' OR COALESCE(raw,'')<>'')"
-                    content['totals']=dict(c.execute(f"SELECT count(*) AS total,count(CASE WHEN favorite=1 THEN 1 END) AS favorites,count(CASE WHEN {saved} THEN 1 END) AS saved,count(CASE WHEN favorite=1 AND {saved} THEN 1 END) AS favorite_saved FROM videos").fetchone())
+                    content['totals']=dict(c.execute(f"SELECT count(*) AS total,count(CASE WHEN favorite=1 THEN 1 END) AS favorites,count(CASE WHEN {saved} THEN 1 END) AS saved,count(CASE WHEN favorite=1 AND {saved} THEN 1 END) AS favorite_saved,count(CASE WHEN favorite=1 AND COALESCE(note,'')<>'' THEN 1 END) AS favorite_notes,count(CASE WHEN COALESCE(note,'')<>'' THEN 1 END) AS notes FROM videos").fetchone())
                     content['folders']=[dict(x) for x in c.execute('SELECT f.*, (SELECT count(*) FROM membership m WHERE m.folder=f.id) AS count FROM folders f ORDER BY f.name')]
                 if catalog!=revision or 'view_changed' in window:
                     content['catalog_page']=self.catalog_page(c,window)
             # Keep large evidence blobs in SQLite until the explicit preview request.
-            if jobs_revision!=job_stamp:content['jobs']=[dict(x) for x in c.execute("SELECT id,video,status,stage,message,created,updated,attempt,topic,'' AS result,note,cancel FROM jobs WHERE status NOT IN ('completed','skipped') OR id IN (SELECT id FROM jobs ORDER BY created DESC LIMIT 300) ORDER BY created DESC")]
+            if jobs_revision!=job_stamp:content['jobs']=[dict(x) for x in c.execute("SELECT id,video,status,stage,message,created,updated,attempt,topic,'' AS result,note,cancel,analysis_model,analysis_effort FROM jobs WHERE status NOT IN ('completed','skipped') OR id IN (SELECT id FROM jobs ORDER BY created DESC LIMIT 300) ORDER BY created DESC")]
             if window is not None and 'jobs' in content:
                 titles={x['id']:x['title'] for x in c.execute('SELECT v.id,v.title FROM videos v WHERE v.id IN (SELECT video FROM jobs WHERE status NOT IN (\'completed\',\'skipped\') OR id IN (SELECT id FROM jobs ORDER BY created DESC LIMIT 300))')}
                 for job in content['jobs']:job['video_title']=titles.get(job['video'],'')
-            settings=dict(c.execute("SELECT key,value FROM settings WHERE key IN ('sync_result','account','paused','navigation_motion','home_card_order','module_order')").fetchall())
+            settings=dict(c.execute("SELECT key,value FROM settings WHERE key IN ('sync_result','account','paused','pause_reason','navigation_motion','home_card_order','module_order')").fetchall())
             running=bool(c.execute("SELECT EXISTS(SELECT 1 FROM action_ideas WHERE status='running') OR EXISTS(SELECT 1 FROM summaries WHERE status='running')").fetchone()[0])
         browser=read_json(PRIVATE/'browser-state.json',dict(status='closed'))
         sync=json.loads(settings.get('sync_result','{}'))
         return dict(**content,catalog_revision=revision,jobs_revision=job_stamp,
                     browser=browser,sync=sync,syncing=self.sync_lock.locked(),sync_progress=self.sync_progress(browser),
                     authchecking=self.auth_lock.locked(),account=json.loads(settings.get('account','{}')),
-                    action_running=running,appearance=read_mode(ROOT),paused=settings.get('paused','1')=='1',
+                    action_running=running,appearance=read_mode(ROOT),paused=settings.get('paused','1')=='1',pause_reason=settings.get('pause_reason',''),
                     navigation_motion=settings.get('navigation_motion','system'),home_card_order=self.card_order(settings),
                     module_order=self.module_order(settings),topics=[] if self.note_check=='checking' else self.snapshot_topics(),note_check=self.note_check,url=getattr(self,'origin',''),vault=self.vault.name)
     def sync_progress(self,browser):
@@ -559,8 +586,17 @@ class Service:
         kw['updated']=time.time();self.store.execute('UPDATE jobs SET '+','.join(k+'=?' for k in kw)+' WHERE id=?',(*kw.values(),jid))
     def run_command(self,args,logfile,timeout=900,stdin=None):
         logfile=Path(logfile);logfile.parent.mkdir(parents=True,exist_ok=True)
-        with logfile.open('w',encoding='utf-8') as out:
-            r=subprocess.run([str(x) for x in args],input=stdin,stdout=out,stderr=subprocess.STDOUT,encoding='utf-8',errors='replace',timeout=timeout,creationflags=creation_flags())
+        started=time.monotonic()
+        try:
+            with logfile.open('w',encoding='utf-8') as out:
+                r=subprocess.run([str(x) for x in args],input=stdin,stdout=out,stderr=subprocess.STDOUT,encoding='utf-8',errors='replace',timeout=timeout,creationflags=creation_flags())
+        finally:
+            if logfile.name in ('transcribe.log','frames.log','codex-events.jsonl','codex-review-events.jsonl','review-frames.log'):
+                with contextlib.suppress(OSError):
+                    timing=logfile.parent/'stage-times.json'
+                    with (logfile.parent/'stage-history.jsonl').open('a',encoding='utf8') as history:
+                        history.write(json.dumps(dict(stage=logfile.name,at=time.time(),seconds=round(time.monotonic()-started,2)))+'\n')
+                    durations=read_json(timing,{});durations[logfile.name]=round(time.monotonic()-started,2);atomic_json(timing,durations)
         if r.returncode:raise RuntimeError(f'处理命令失败（退出码{r.returncode}），详情在本机任务日志')
     def cancelled(self,jid):return self.stop.is_set() or bool(self.store.rows('SELECT cancel FROM jobs WHERE id=?',(jid,))[0]['cancel'])
     def ensure_images(self,vid,run):
@@ -642,7 +678,8 @@ class Service:
                 if last or not (d/'video.mp4').exists():raise RuntimeError('登录态视频下载失败，可检查网络后重试')
             else:raise RuntimeError('请先在工作台检查抖音登录后下载；旧素材保留')
         return d
-    def analyze(self,vid,d,run,cancelled=lambda:False):
+    def analyze(self,vid,d,run,cancelled=lambda:False,choice=None):
+        primary=choice or ANALYSIS_DEFAULT;secondary=choice or ANALYSIS_REVIEW
         import jsonschema
         m=read_json(d/'meta.json',{});is_images=m.get('kind')=='images'
         image_index=image_manifest(d) if is_images else None
@@ -698,7 +735,7 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
         def fingerprint():
             files={fp.name:media_digest(fp) if fp.is_file() else None for fp in attachments}
             proof=dict(prompt=prompt,schemas=schema,files=files,
-                       default_model=ANALYSIS_DEFAULT,review_model=ANALYSIS_REVIEW,
+                       default_model=primary,review_model=secondary,
                        instructions_hash=media_digest(BUNDLE/'analysis-instructions.md'))
             return hashlib.sha256(json.dumps(proof,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
         stamp=fingerprint();receipt=run/'analysis-input-proof.json'
@@ -733,13 +770,13 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
                 raise ItemAnalysisError(str(e)) from e
             return result,review
 
-        route=dict(default_model=ANALYSIS_DEFAULT[0],default_effort=ANALYSIS_DEFAULT[1],review_status='not_needed')
+        route=dict(default_model=primary[0],default_effort=primary[1],review_status='not_needed')
         atomic_json(run/'analysis-models.json',route)
-        r,review=invoke(ANALYSIS_DEFAULT,attachments,prompt,modelpath,run/'codex-events.jsonl')
-        final=ANALYSIS_DEFAULT
+        r,review=invoke(primary,attachments,prompt,modelpath,run/'codex-events.jsonl')
+        final=primary
         if review and review['reason']!='none' and not cancelled():
             timestamps=sorted({t for t in review['timestamps'] if 0<=t<float(m.get('duration') or 0)})
-            choice=ANALYSIS_DEFAULT if review['reason']=='detail' else ANALYSIS_REVIEW
+            choice=primary if review['reason']=='detail' else secondary
             route.update(review_reason=review['reason'],review_status='no_extra_frames')
             sec_logs=run/'codex-review-events.jsonl'
             with tempfile.TemporaryDirectory(prefix='review-frames-',dir=run) as temp:
@@ -810,7 +847,10 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
                 raw_path=raw_path.with_name(raw_path.stem+f'-{vid[-4:]}.md')
             # Resume a interrupted write using the same paths, not a new duplicate filename.
             if journal.get('note'):note=self.vault/journal['note']
-            if journal.get('raw'):raw_path=self.vault/journal['raw'];raw_path.resolve().relative_to((self.vault/'原始资料').resolve())
+            if journal.get('raw'):
+                raw_path=self.vault/journal['raw'];raw_path.resolve().relative_to((self.vault/'原始资料').resolve())
+                if not raw_path.exists() and raw_path.parent==self.vault/'原始资料' and existing.get('raw')=='原始资料/已处理/'+raw_path.name:
+                    raw_path=self.vault/existing['raw']
             note.resolve().relative_to(folder)
             meta=read_json(d/'meta.json',{});is_images=meta.get('kind')=='images'
             source=source_url(vid,meta.get('kind'))
@@ -872,17 +912,18 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
                          existing_bytes.decode('utf-8-sig').replace('\r\n','\n')==text)
                 if not matches:raise RuntimeError('已有笔记与入库回执不符，未覆盖，请人工核对')
             noterel=relative(note,self.vault);index=folder/'_索引.md'
-            # Cross-process lock protects concurrent appenders in this workbench; read latest just before append.
+            # One backend owns the profile; re-read before appending and verify both references.
             link=f'[[{noterel}]]'
             s=index.read_text(encoding='utf-8-sig')
             if link not in s:
                 with index.open('a',encoding='utf-8') as f:f.write(f'\n- {link}\n')
             log=self.vault/'原始资料/已处理/_处理日志.md'
-            if log.exists():
-                s=log.read_text(encoding='utf-8-sig')
-                marker=f'<!-- douyin-workbench:{vid} -->'
-                if marker not in s:
-                    with log.open('a',encoding='utf-8') as f:f.write(f'\n{marker}\n- {publish_date} 抖音工作台：{vid} → {link}；GPT多模态'+('逐图分析' if is_images else '抽样分析')+'，原始素材保持独立。\n')
+            if not log.is_file():raise RuntimeError('笔记已写，待补处理日志；请核对原有日志路径后续跑')
+            s=log.read_text(encoding='utf-8-sig')
+            marker=f'<!-- douyin-workbench:{vid} -->'
+            if marker not in s:
+                with log.open('a',encoding='utf-8') as f:f.write(f'\n{marker}\n- {publish_date} 抖音工作台：{vid} → {link}；GPT多模态'+('逐图分析' if is_images else '抽样分析')+'，原始素材保持独立。\n')
+            if marker not in log.read_text(encoding='utf-8-sig'):raise RuntimeError('处理日志未确认，保留素材')
             # An old unprocessed raw note must move through Obsidian so backlinks are maintained.
             if raw_path.parent==self.vault/'原始资料':
                 destination=self.vault/'原始资料/已处理'/raw_path.name
@@ -890,6 +931,7 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
                 self.run_command([OBSIDIAN,f'vault={self.vault.name}','move',f'path={rawrel}',f'to={relative(destination,self.vault)}'],run/'obsidian-move.log',timeout=30)
                 if raw_path.exists() or not destination.exists():raise RuntimeError('Obsidian归档尚未完成，需复核')
                 raw_path=destination
+                journal['raw']=relative(destination,self.vault);atomic_json(progress,journal)
             if link not in index.read_text(encoding='utf-8-sig'):
                 raise RuntimeError('入库索引未确认，未完成任务')
             atomic_json(run/'publish-journal.json',dict(note=noterel,raw=relative(raw_path,self.vault),
@@ -911,7 +953,7 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
         self.update_job(jid,message=message)
     def process_job(self,j):
         jid,vid=j['id'],j['video'];run=ROOT/'data/jobs'/jid;run.mkdir(parents=True,exist_ok=True)
-        self.update_job(jid,status='running',stage='dedup',message='按精确视频ID查重',attempt=j['attempt']+1)
+        if not self.store.claim(j):return
         self.verify_vault_binding()
         with self.note_lock:existing=scan_notes(self.vault,self.note_cache,strict=True).get(vid,{})
         if existing.get('note') and not (run/'publish-journal.json').exists():
@@ -939,7 +981,8 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
                 self.run_command([PYTHON,SCRIPTS/'visual_frames.py',vid,'--outdir',d],run/'frames.log',timeout=300)
         if self.cancelled(jid):self.update_job(jid,status='cancelled',message='已在阶段边界取消');return
         self.update_job(jid,stage='gpt',message='使用订阅登录的Codex进行多模态分析（消耗额度）')
-        r=self.analyze(vid,d,run,cancelled=lambda:self.cancelled(jid))
+        opts={'choice':(j['analysis_model'],j['analysis_effort'])} if j.get('analysis_model') else {}
+        r=self.analyze(vid,d,run,cancelled=lambda:self.cancelled(jid),**opts)
         atomic_json(run/'verified-analysis.json',r)
         (run/'transcript_clean.md').write_text(r['transcript_clean'],encoding='utf-8')
         (run/'visual_summary.md').write_text(r['visual_summary'],encoding='utf-8')
@@ -947,14 +990,19 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
         if j.get('topic'):r['topic']=j['topic'];r['needs_placement']=False
         if r['needs_placement'] or not r['topic']:
             self.update_job(jid,status='needs_review',stage='placement',message='主题不明确，请在工作台选择已有目录');return
-        if self.cancelled(jid):self.update_job(jid,status='cancelled',message='草稿保留，入库前取消');return
-        self.update_job(jid,stage='publish',message='校验后入库；不覆盖已有笔记')
+        if self.stop.is_set():return
+        with self.store.connect() as c:
+            changed=c.execute("UPDATE jobs SET stage='publish',message='校验后入库；不覆盖已有笔记',updated=? WHERE id=? AND status='running' AND cancel=0",(time.time(),jid))
+            if not changed.rowcount:
+                c.execute("UPDATE jobs SET status='cancelled',message='草稿保留，入库前取消',updated=? WHERE id=? AND status='running' AND cancel=1",(time.time(),jid))
+                return
         note=self.publish(vid,r,d,run)
         journal=read_json(run/'publish-journal.json',{})
         self.record_note(vid,note,journal.get('raw') if journal.get('note')==note else None)
         self.update_job(jid,status='completed',stage='done',message='笔记、索引及处理日志已写入',note=note)
         self.cleanup_job_media(jid,vid,run,note)
     def worker(self):
+        consecutive=0
         while not self.stop.is_set():
             # Clear before reading state so a command between query and wait is not lost.
             self.wake.clear()
@@ -962,12 +1010,14 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
             q=self.store.rows("SELECT * FROM jobs WHERE status='queued' ORDER BY created LIMIT 1")
             if not q:self.wake.wait(30);continue
             j=q[0]
-            try:self.process_job(j)
+            try:self.process_job(j);consecutive=0
             except Exception as e:
                 detail='阶段超时；中间结果保留，可重试' if isinstance(e,subprocess.TimeoutExpired) else str(e)[:400]
                 self.update_job(j['id'],status='failed',message=detail)
                 stage=self.store.rows('SELECT stage FROM jobs WHERE id=?',(j['id'],))[0]['stage']
-                if should_pause_after_failure(stage,e):self.store.set_setting('paused','1')
+                consecutive=consecutive+1 if stage=='gpt' and not isinstance(e,ItemAnalysisError) else 0
+                if should_pause_after_failure(stage,e) or consecutive>=3:
+                    self.store.set_pause('shared');consecutive=0
             finally:
                 with contextlib.suppress(Exception):self.release_idle_browser()
     def release_idle_browser(self):
@@ -982,6 +1032,11 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
             return True
         finally:self.bridge.lock.release()
     def action(self,name,payload):
+        if name.startswith('desk_'):
+            from desk_ops import handle
+            return handle(self,name,payload,ROOT)
+        if name=='summary_refresh' and (not isinstance(payload.get('selection'),list) or not payload.get('digest')):
+            raise ValueError('请先预览并选择需要发送的段落')
         if name=='summary_refresh':return self.summaries.start(payload)
         if name in ('enqueue','retry','place','resume','action_generate') and self.summaries.busy:
             raise ValueError('摘要正在生成，请完成后再启动模型任务')
@@ -1054,29 +1109,41 @@ visual_summary按图号描述；evidence必须覆盖全部图号且只含visual�
             for value in filter(None,values):
                 vid=video_id(value);self.store.upsert(dict(id=vid,title='待读取视频详情',author=''));ids.append(vid)
             self.refresh_notes();return dict(ok=True,ids=ids)
+        if name=='douyin_models':return dict(models=douyin_models())
         if name=='enqueue':
             discover_codex()  # Fail before downloading/ASR when the account tool is missing.
             ids=list(dict.fromkeys(video_id(x) for x in payload.get('ids',[])))
             if not ids or len(ids)>20:raise ValueError('每批请选择1-20条视频')
-            result=self.store.enqueue(ids);self.store.set_setting('paused','0');self.wake.set();return dict(ok=True,**result)
-        if name=='pause':self.store.set_setting('paused','1');return dict(ok=True)
+            choice=job_choice(payload.get('analysis'));result=self.store.enqueue(ids,choice) if choice else self.store.enqueue(ids);self.store.execute("INSERT OR IGNORE INTO settings VALUES('paused','0')");self.wake.set();return dict(ok=True,**result)
+        if name=='pause':self.store.set_pause('user');return dict(ok=True)
         if name=='navigation_motion':
             mode=payload.get('mode')
             if mode not in ('system','on','off'):raise ValueError('请选择跟随系统、适度动效或关闭动效')
             self.store.set_setting('navigation_motion',mode);return dict(ok=True)
-        if name=='resume':self.store.set_setting('paused','0');self.wake.set();return dict(ok=True)
+        if name=='resume':self.store.set_pause('');self.wake.set();return dict(ok=True)
         if name in ('retry','place','cancel'):
             rows=self.store.rows('SELECT * FROM jobs WHERE id=?',(payload.get('id'),))
             if not rows:raise ValueError('任务不存在')
             j=rows[0]
             if name=='cancel':
                 if j['status'] in TERMINAL:raise ValueError('任务已经结束，不可取消')
-                self.update_job(j['id'],cancel=1,**({'status':'cancelled','message':'已取消'} if j['status']!='running' else {'message':'将在当前阶段结束后取消'}));return dict(ok=True)
+                with self.store.connect() as c:
+                    change=c.execute('''UPDATE jobs SET cancel=1,updated=?,
+                        message=CASE WHEN status='running' THEN '将在当前阶段结束后取消' ELSE '已取消' END,
+                        status=CASE WHEN status='running' THEN status ELSE 'cancelled' END
+                        WHERE id=? AND status IN ('queued','running','needs_review','failed') AND NOT (stage='publish' AND status='running') ''',(time.time(),j['id']))
+                    if change.rowcount!=1:raise ValueError('发布中或已结束，请刷新后核对')
+                return dict(ok=True)
             if j['status'] not in ('failed','needs_review','cancelled'):raise ValueError('该任务当前不可重试或归类')
             kw=dict(status='queued',cancel=0,message='等待续跑')
+            if self.store.rows("SELECT id FROM jobs WHERE video=? AND id<>? AND status IN ('queued','running','needs_review') LIMIT 1",(j['video'],j['id'])):
+                raise ValueError('同一作品已有其他任务，请先查看当前队列')
+            if name=='retry' and 'analysis' in payload:
+                if (ROOT/'data/jobs'/j['id']/'publish-journal.json').exists():raise ValueError('已开始写入，请按原配置续跑')
+                kw['analysis_model'],kw['analysis_effort']=job_choice(payload['analysis']) or ('','')
             if name=='place':
                 t=payload.get('topic')
                 if t not in topics(self.vault):raise ValueError('请选择已有主题目录')
                 kw['topic']=t
-            self.update_job(j['id'],**kw);self.store.set_setting('paused','0');self.wake.set();return dict(ok=True)
+            self.update_job(j['id'],**kw);self.store.execute("INSERT OR IGNORE INTO settings VALUES('paused','0')");self.wake.set();return dict(ok=True)
         raise ValueError('未知操作')

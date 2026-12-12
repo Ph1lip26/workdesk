@@ -1,5 +1,13 @@
 # Workdesk 版本记录
 
+## 0.2.9 - Windows x64 与 Mac 开发预览 (2026-12-12)
+
+- 抖音收藏支持按批选择模型和思考强度、核对跨页清单，并区分单项失败与需要暂停队列的故障。
+- 首页区分本地刷新与 AI 摘要；支持选取来源段落、回看处理耗时和记录下一步行动。
+- 增加个人记录的加密备份及迁移预览；不随安装包附带任何个人记录或登录资料。
+- Windows 窗口测试改在独立桌面运行。发布的 Windows 安装包未签名。
+- 提供 Apple Silicon Mac 开发包（macOS 14+），带独立预览、原生导航快捷键和本机打包入口。未在 macOS 真机验收，不是已签名公证的 Mac 安装包。
+
 ## 0.2.8 - Windows x64 (2026-11-27)
 
 - Paginate the catalog on the backend while keeping counts and selected records across pages.

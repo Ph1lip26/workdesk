@@ -21,7 +21,7 @@ jobs:
       - run: python3 scripts/prepare_macos_runtime.py
       - run: npm test
         env:
-          WORKDESK_PYTHON: ${{ github.workspace }}/build/runtime/bin/python3
+          WORKDESK_PYTHON: ${{ github.workspace }}/build/mac-tests/bin/python3
       - run: npm run package:mac
       - name: Payload privacy gate
         run: |

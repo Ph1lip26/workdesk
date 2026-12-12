@@ -4,16 +4,21 @@
 
 ## 下载 Windows 安装包
 
-### [下载 Workdesk 0.2.7 · Windows x64](https://github.com/Ph1lip26/workdesk/releases/download/v0.2.7/Workdesk-Setup-0.2.7-x64.exe)
+### [下载 Workdesk 0.2.9 · Windows x64](https://github.com/Ph1lip26/workdesk/releases/download/v0.2.9/Workdesk-Setup-0.2.9-x64.exe)
 
-[版本详情](https://github.com/Ph1lip26/workdesk/releases/tag/v0.2.7) · [SHA256SUMS.txt](https://github.com/Ph1lip26/workdesk/releases/download/v0.2.7/SHA256SUMS.txt) · [Releases 最新发布页](https://github.com/Ph1lip26/workdesk/releases/latest)
+[版本详情](https://github.com/Ph1lip26/workdesk/releases/tag/v0.2.9) · [SHA256SUMS.txt](https://github.com/Ph1lip26/workdesk/releases/download/v0.2.9/SHA256SUMS.txt) · [Releases 最新发布页](https://github.com/Ph1lip26/workdesk/releases/latest)
 
-**安装包在 Releases → Assets 中。** 下载 `.exe`，不是自动生成的 `Source code (zip)`。上面的固定链接对应最近留存的 0.2.7 发布回执；后续版本以 Releases 为准，源码更新不等于安装包已经更新。
+**安装包在 Releases → Assets 中。** 下载 `.exe`，不是自动生成的 `Source code (zip)`。下方 Mac 开发预览包与 Windows 安装包分开下载。
 
 - 当前交付 Windows x64，程序尚未代码签名；请核对来源和同版本 SHA256。
 - AI 功能需要你自己的 Codex 登录与可用额度；知识库功能需要 Obsidian 及启用的 CLI。软件不提供会员、API Key 或无限额度。
 - 安装包带独立 Python、Chromium 和主要转写依赖；视频解码组件、模型权重及可选 GPU 运行库不随包分发，按需要另行获取。
-- **Mac 仍是适配准备，不是已可用平台。** 尚无经过 macOS 实际构建和真机验收的安装包。
+
+## Mac 开发预览（Apple Silicon · macOS 14+）
+
+[下载 Mac 预览与构建工具包](https://github.com/Ph1lip26/workdesk/releases/download/v0.2.9/Workdesk-Mac-arm64-Preview.zip) · [操作说明](docs/mac-preview.md)
+
+**未在 Mac 真机验收，不是 DMG。** 完整解压后，先用 `Preview.command` 试独立空白环境；`Build.command` 用于联网构建测试版。预览不连接个人知识库或抖音，不运行 AI 入库。
 
 ## 已有功能
 

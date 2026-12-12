@@ -32,6 +32,16 @@ class Tests(unittest.TestCase):
         self.topic.mkdir(parents=True);(self.topic/'_索引.md').write_text('# 索引\n',encoding='utf-8')
         self.raw=self.vault/'原始资料/已处理';self.raw.mkdir(parents=True);(self.raw/'_处理日志.md').write_text('# 日志\n',encoding='utf-8')
     def tearDown(self):self.temp.cleanup()
+    def test_claim_and_explicit_pause(self):
+        s=self.service();s.store.upsert(dict(id=ID,title='合成测试'))
+        s.action('pause',{});s.action('enqueue',dict(ids=[ID]))
+        j=s.store.rows('SELECT * FROM jobs')[0]
+        self.assertFalse(s.store.claim(j))
+        s.store.set_pause('shared');self.assertEqual(s.store.setting('pause_reason'),'user')
+        s.action('resume',{});self.assertTrue(s.store.claim(j));self.assertFalse(s.store.claim(j))
+    def test_timeout_does_not_block_next(self):
+        import subprocess
+        self.assertFalse(should_pause_after_failure('gpt',subprocess.TimeoutExpired('x',1)))
     def test_startup_cache_cannot_overwrite_existing_favorite_metadata(self):
         store=Store(self.root/'state.sqlite3');media=self.root/'media';folder=media/ID;folder.mkdir(parents=True)
         cached=dict(aweme_id=ID,desc='Stale cached title',author='Cached author',duration=12,cover_url='https://invalid.test/old.png')
@@ -208,6 +218,8 @@ class Tests(unittest.TestCase):
         s,d,j=self.video_job();r=self.result();r.update(topic='',needs_placement=True)
         for asr,frames in ((True,True),(True,False),(False,True)):
             with self.subTest(asr=asr,frames=frames):
+                s.store.execute("UPDATE jobs SET status='queued' WHERE id=?",(j['id'],))
+                j=s.store.rows('SELECT * FROM jobs WHERE id=?',(j['id'],))[0]
                 for name in ('transcript_raw.txt','visual_frames.json','visual_contact_sheet.jpg'):
                     p=d/name
                     if p.exists():p.unlink()

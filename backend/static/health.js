@@ -37,7 +37,7 @@ function renderHealthHome(){
  if(weightHoverChart&&el.contains(weightHoverChart))closeWeightTooltip();
  if(!healthState){el.innerHTML='<p class="tile-note">正在读取体重记录…</p>';return}
  const rows=healthState.records,last=rows.at(-1);
- el.innerHTML=last?'<div class="collection-total"><strong>'+weightNumber(last)+'</strong><span>'+weightUnitLabel()+'</span></div><p class="tile-evidence">'+esc(last.day)+' · '+weightOrigin(last)+'</p>'+weightChart(rows.slice(-30),true):'<p class="tile-note">还没有体重记录</p><button class="home-source quiet" data-health-add>＋ 记录一次体重</button>';
+ el.innerHTML=last?'<div class="collection-total"><strong>'+weightNumber(last)+'</strong><span>'+weightUnitLabel()+'</span></div><p class="tile-evidence">'+esc(last.day)+' · '+weightOrigin(last)+'</p>'+weightChart(weightPoints(rows).slice(-30),true):'<p class="tile-note">还没有体重记录</p><button class="home-source quiet" data-health-add>＋ 记录一次体重</button>';
 }
 function renderHealth(){
  if(typeof healthPage!=='undefined'&&healthPage==='illness'){renderIllness();return}

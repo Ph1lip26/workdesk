@@ -63,6 +63,20 @@ class TranscriptModelContractTests(unittest.TestCase):
         inputs=read_json(self.run/'input.json');self.assertNotIn('raw_transcript',inputs)
         self.assertEqual(inputs['transcript_lines'],[dict(line_number=n,text=s) for n,s in enumerate(self.raw.splitlines(),1)])
         self.assertEqual((self.media/'transcript_raw.txt').read_text(encoding='utf-8'),self.raw)
+    def test_manual_model_effort_reaches_codex_and_separates_cache(self):
+        from core import job_choice
+        with patch('core.douyin_models',return_value={'fixture-vision':['high','low']}):
+            choice=job_choice(dict(model='fixture-vision',effort='high'))
+            with self.assertRaises(ValueError):job_choice(dict(model='fixture-vision',effort='unknown'))
+        with patch('core.discover_codex',return_value='codex'),patch.object(self.service,'run_command',side_effect=self.model(self.output([]))) as cmd:
+            for pick in (choice,choice,('fixture-vision','low')):
+                out=self.service.analyze('1000000000000000001',self.media,self.run,choice=pick)
+                atomic_json(self.run/'verified-analysis.json',out)
+            self.assertEqual(cmd.call_count,2)
+            args=cmd.call_args_list[0].args[0]
+            self.assertEqual(args[args.index('--model')+1],choice[0])
+            self.assertIn('model_reasoning_effort="high"',args)
+
     def test_invalid_correction_is_not_verified_and_original_remains(self):
         with patch('core.discover_codex',return_value='codex'),patch.object(self.service,'run_command',side_effect=self.model(self.output([edit(1,'错误锚点','[0:00:01] 篡改')]))):
             with self.assertRaisesRegex(RuntimeError,'原文不匹配'):self.service.analyze('1000000000000000001',self.media,self.run)

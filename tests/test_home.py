@@ -22,6 +22,12 @@ class HomepageTests(unittest.TestCase):
         self.save();self.home=Homepage(self.vault,self.root)
     def tearDown(self):self.tmp.cleanup()
     def save(self):(self.root/'homepage.json').write_text(json.dumps(self.config),encoding='utf-8')
+    def test_status_column_and_corrections(self):
+        self.note.write_text('## 当前状态\n## 每日计划\n| 日期 | 星期 | 状态 | 任务 | 备注 |\n| 10/7 | 三 | 完成 | 练习 | 正常 |\n| 10/8 | 四 | 待定 | 提前完成 | 不重复安排 |\n| 10/9 | 五 | 计划 | 阅读 | 确定 |',encoding='utf-8')
+        self.assertEqual([x['title'] for x in self.home.snapshot(self.day)['schedule']],['阅读'])
+    def test_exact_heading_has_priority(self):
+        self.assertEqual(section('## 状态旧\nwrong\n## 状态\nright','状态'),'right')
+        with self.assertRaises(ValueError):section('## 状态甲\nx\n## 状态乙\ny','状态')
     def test_no_binding_is_empty_not_mock(self):
         (self.root/'homepage.json').unlink();self.assertFalse(self.home.snapshot(self.day)['configured'])
     def test_only_current_heading_not_historical_schedule(self):

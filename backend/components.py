@@ -5,6 +5,7 @@ that wheel inside Workdesk's installer. The user installs the pinned upstream
 wheel locally on first video use; image-only processing does not need it.
 """
 import os,subprocess,threading,uuid
+from pathlib import Path
 from runtime import ROOT,PYTHON,creation_flags
 LOCK=threading.Lock()
 VERSION='18.0.0'
@@ -38,7 +39,7 @@ def ensure_decoder(logfile):
                 # Never replace a loaded or unreadable package in place on Windows.
                 fresh=target/('decoder-av-'+VERSION+'-'+uuid.uuid4().hex)
                 subprocess.run([str(PYTHON),'-m','pip','--isolated','install','--disable-pip-version-check','--no-compile',
-                    '--only-binary=:all:','--no-deps','--index-url','https://pypi.org/simple','--target',str(fresh),'av=='+VERSION],
+                    '--only-binary=:all:','--no-deps','--index-url','https://pypi.org/simple','--target',str(fresh),'--require-hashes','-r',str(Path(__file__).with_name('requirements-decoder.txt'))],
                     env=env,cwd=ROOT,stdout=log,stderr=log,timeout=600,check=True,
                     creationflags=creation_flags())
                 probe=decoder_probe(fresh,env)

@@ -11,6 +11,7 @@ from pathlib import Path
 import jsonschema
 from home import section,table_rows
 from storage import atomic_json, read_json
+from desk_evidence import parts,choose,cues
 
 
 def text(limit):
@@ -39,6 +40,7 @@ class Summaries:
             scope TEXT PRIMARY KEY,status TEXT NOT NULL,phase TEXT NOT NULL,
             fingerprint TEXT NOT NULL,result TEXT NOT NULL,sources TEXT NOT NULL,
             updated REAL NOT NULL,error TEXT NOT NULL)''')
+        self.store.execute('CREATE TABLE IF NOT EXISTS summary_checks(scope TEXT PRIMARY KEY, checked REAL NOT NULL)')
         self.store.execute("UPDATE summaries SET status='failed',phase='',error='上次生成中断；旧摘要保留，请手动刷新' WHERE status='running'")
 
     @property
@@ -46,7 +48,7 @@ class Summaries:
         return bool(self.store.rows("SELECT scope FROM summaries WHERE status='running' LIMIT 1"))
 
     def snapshot(self):
-        rows = self.store.rows('SELECT * FROM summaries')
+        rows = self.store.rows('SELECT s.*, c.checked FROM summaries s LEFT JOIN summary_checks c ON c.scope=s.scope')
         for row in rows:
             row['result'] = json.loads(row['result'])
             row['sources'] = json.loads(row['sources'])
@@ -93,25 +95,20 @@ class Summaries:
                 versions[relative]=hashlib.sha256(raw.encode()).hexdigest()
             body = section(originals[relative], heading)
             if purpose=='next':
-                selected=[]
-                for line in body.splitlines():
-                    row=next(table_rows(line),None)
-                    if not row or len(row)<4 or not re.fullmatch(r'\d{1,2}/\d{1,2}',row[0]):continue
-                    try:
-                        month,date=map(int,row[0].split('/'))
-                        due=dt.date(int(year),month,date)
-                    except (TypeError,ValueError,OverflowError):continue
-                    if not day<=due<=day+dt.timedelta(days=6):continue
-                    if any(mark in row[1] for mark in ('✅','已完成','取消')):continue
-                    task=row[3].strip()
-                    if not task or task in ('—','-','无','待定') or task.startswith(('已完成','休息','取消','待定','待安排','待确认','未安排','未记录','待补')):continue
-                    selected.append((due,line[:1100]))
-                text='\n'.join(dict.fromkeys(line for _,line in sorted(selected)[:8]))
+                from desk_evidence import dated_rows
+                try:plan_year=int(year)
+                except (TypeError,ValueError):return
+                selected=sorted((due,task) for due,task,_,uncertain in dated_rows(body,day,plan_year) if not uncertain)
+                text='\n'.join(dict.fromkeys(f'{due.isoformat()} {task[:1000]}' for due,task in selected[:8]))
             else:
                 limit=6000 if purpose=='current' else 12000
                 text=body[:limit]
                 if len(body)>limit and '\n' in text:
                     text=text.rsplit('\n',1)[0]
+            if purpose=='current':
+                latest,_=cues(body,day,day.year)
+                if latest and latest['text'] not in text:
+                    text=latest['date']+' '+latest['text']+'\n'+text
             document(relative,heading,purpose,text,len(text)<len(body),record_id)
         if scope == 'home':
             config=home.config()
@@ -121,6 +118,10 @@ class Summaries:
                 source=sources[primary]
                 try:add(home.path(source['path']),source.get('heading',''),'current')
                 except (OSError,UnicodeError,ValueError,KeyError):warnings.append('当前状态来源不可读取')
+            current=next((d for d in documents if d['purpose']=='current'),None)
+            if current:
+                _,upcoming=cues(section(originals[current['path']],current['heading']),day,day.year)
+                if upcoming:document(current['path'],current['heading'],'next','\n'.join(x['date']+' '+x['text'] for x in upcoming[:8]),True)
             for plan in config.get('plans',[])[:6]:
                 source=sources.get(plan.get('source'),{})
                 try:add(home.path(source['path']),source['heading'],'next',year=plan.get('year'))
@@ -152,7 +153,7 @@ class Summaries:
             raise ValueError('刷新范围无效')
         payload,_,warnings,digest=self.collect(scope)
         return dict(digest=digest,warnings=warnings,documents=[
-            {k:d[k] for k in ('title','heading','purpose','text','excerpt')} for d in payload['documents']])
+            dict(parts=parts(d),**{k:d[k] for k in ('title','heading','purpose','text','excerpt')}) for d in payload['documents']])
     def start(self, data):
         scope=data.get('scope')
         if not isinstance(scope,str) or (scope!='home' and not (scope.startswith('purchase:') and len(scope)==41)):
@@ -165,25 +166,34 @@ class Summaries:
             payload,versions,warnings,digest=self.collect(scope)
             if 'digest' in data and data['digest']!=digest:
                 raise ValueError('预览后资料已变化，请重新预览再生成。')
+            base_digest=digest
+            keys=data.get('selection')
+            if keys is not None:
+                if data.get('digest')!=digest:raise ValueError('请重新确认预览')
+                original_keys={p['key'] for d in payload['documents'] for p in parts(d)}
+                payload=choose(payload,keys)
+                if set(keys)!=original_keys:
+                    digest=hashlib.sha256((digest+json.dumps(sorted(set(keys)))).encode()).hexdigest()
             rows=self.store.rows('SELECT * FROM summaries WHERE scope=?',(scope,))
             old=rows[0] if rows else None
             if old and old['fingerprint']==digest and old['result']!='{}':
                 self.store.execute("UPDATE summaries SET status='completed',error='',phase='' WHERE scope=?",(scope,))
+                self.store.execute("INSERT OR REPLACE INTO summary_checks VALUES(?,?)",(scope,time.time()))
                 return dict(ok=True,status='unchanged',message='资料未变化，使用已保存摘要，未消耗生成额度')
             if self.service.ideas.busy or self.store.rows("SELECT id FROM jobs WHERE status IN ('queued','running') LIMIT 1"):
                 raise ValueError('有入库或模型任务，请完成后再更新摘要；没有启动本次生成')
             command=self.discover()
-            self.store.execute('''INSERT INTO summaries VALUES(?,?,?,?,?,?,?,?)
+            self.store.execute('''INSERT INTO summaries(scope,status,phase,fingerprint,result,sources,updated,error) VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT(scope) DO UPDATE SET status='running',phase='generating',error='' ''',
                 (scope,'running','generating','', '{}','[]',0,''))
             try:
-                threading.Thread(target=self.generate,args=(scope,payload,versions,warnings,digest,command),daemon=True).start()
+                threading.Thread(target=self.generate,args=(scope,payload,versions,warnings,digest,command,base_digest),daemon=True).start()
             except Exception:
                 self.store.execute("UPDATE summaries SET status='failed',phase='',error='生成未启动；请重试' WHERE scope=?",(scope,))
                 raise RuntimeError('生成未启动；请重试')
             return dict(ok=True,status='running',message='正在读取所选资料并生成摘要，使用Codex额度')
 
-    def generate(self, scope, payload, versions, warnings, digest, command):
+    def generate(self, scope, payload, versions, warnings, digest, command, base_digest=None):
         run=self.root/uuid.uuid4().hex
         try:
             run.mkdir(parents=True)
@@ -213,7 +223,7 @@ record_id只能使用records里的ID；current和next留空。when没有明确�
             result=read_json(run/'result.json');self.validate(result,payload)
             # Sources/manual edits changing mid-flight must not publish a stale view.
             current=self.collect(scope)
-            if current[3]!=digest:
+            if current[3]!=(base_digest or digest):
                 raise ValueError('生成期间资料或手动记录已变化；旧摘要保留，请重新刷新')
             result['warnings']=list(dict.fromkeys(warnings+result['warnings']))
             sources=[{k:d[k] for k in ('id','path','title','heading','excerpt')} for d in payload['documents']]

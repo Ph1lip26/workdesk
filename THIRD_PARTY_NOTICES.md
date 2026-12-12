@@ -30,3 +30,9 @@ package, and does not imply affiliation or a redistribution license.
 No personal media, cookies, account authorizations, ASR model weights or API keys
 are distributed. Whisper model weights are downloaded separately on demand from
 the configured provider.
+
+The Apple Silicon preview kit retains the original upstream archives and
+their notices: Node.js 22.23.2 (https://nodejs.org/dist/v22.23.2/), Electron
+44.5.1 (https://github.com/electron/electron/releases/tag/v44.5.1), Astral
+python-build-standalone release 20261026, and unmodified Python wheels from
+PyPI listed in backend/requirements-mac.lock. PyAV is not included.

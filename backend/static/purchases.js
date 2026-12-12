@@ -42,13 +42,13 @@ function purchaseText(text,empty='尚未填写'){
 }
 function purchaseDetail(r){
  const candidateRows=r.candidates.map(c=>'<article class="purchase-candidate-record"><h3>'+esc(c.name)+'</h3><dl><div><dt>记录价格</dt><dd>'+esc(c.price||'未记录')+'</dd></div><div><dt>报价渠道</dt><dd>'+esc(c.channel||'未记录')+'</dd></div><div><dt>核价日期</dt><dd>'+esc(c.checked_at||'未记录')+'</dd></div></dl>'+(c.notes?purchaseText(c.notes):'')+purchaseLink(c.url,'查看候选资料')+'</article>').join('');
- return '<section id="purchase-ai-summary" class="purchase-section"></section><h2 class="manual-record-heading">手动记录 · 不会被摘要覆盖</h2><div class="purchase-detail-meta"><span class="purchase-status">'+esc(PURCHASE_STATUS[r.status])+'</span><span>预算：'+esc(r.budget||'尚未填写')+'</span><span>维护于 '+esc(r.updated.slice(0,10))+'</span></div><div class="purchase-detail-grid">'+
+ return '<h2 class="manual-record-heading">手动记录 · 不会被摘要覆盖</h2><div class="purchase-detail-meta"><span class="purchase-status">'+esc(PURCHASE_STATUS[r.status])+'</span><span>预算：'+esc(r.budget||'尚未填写')+'</span><span>维护于 '+esc(r.updated.slice(0,10))+'</span></div><div class="purchase-detail-grid">'+
   purchaseSection('当前结论 · '+PURCHASE_ORIGIN[r.origin],purchaseText(r.conclusion,'还没有结论，先把需求留住。'),'purchase-summary-section')+
-  purchaseSection('等待条件',purchaseText(r.wait_condition,'未设等待条件')+'<p class="purchase-review-date">回看日期：'+esc(r.review_date||'未指定，按条件回看')+'</p>')+
+  purchaseSection('等待条件',('<p class="tile-evidence">手动记录更新：'+esc((r.updated||'').slice(0,10)||'日期未知')+'</p>')+purchaseText(r.wait_condition,'未设等待条件')+'<p class="purchase-review-date">回看日期：'+esc(r.review_date||'未指定，按条件回看')+'</p>')+
   purchaseSection('需求与排除项',purchaseText(r.needs),'purchase-detail-wide')+
   purchaseSection('候选与核价记录','<p class="purchase-section-note">保存的历史报价，不是实时价格。</p>'+(candidateRows?'<div class="purchase-candidate-records">'+candidateRows+'</div>':purchaseText('','尚未记录候选')),'purchase-detail-wide')+
   purchaseSection('待核实问题',purchaseText(r.questions,'尚未记录待核实问题'),'purchase-detail-wide')+
-  '</div><footer class="purchase-detail-foot"><div class="purchase-detail-sources">'+(r.source_note?'<button class="quiet" data-purchase-note="'+esc(r.id)+'">打开关联笔记</button><span>'+esc(r.source_note)+'</span>':'')+purchaseLink(r.source_url,'查看原始资料')+'</div><p>回看日期不代表新品发布日期或购买承诺；状态由你决定，不自动推进。</p></footer>';
+  '</div><section id="purchase-ai-summary" class="purchase-section"></section><footer class="purchase-detail-foot"><div class="purchase-detail-sources">'+(r.source_note?'<button class="quiet" data-purchase-note="'+esc(r.id)+'">打开关联笔记</button><span>'+esc(r.source_note)+'</span>':'')+purchaseLink(r.source_url,'查看原始资料')+'</div><p>回看日期不代表新品发布日期或购买承诺；状态由你决定，不自动推进。</p></footer>';
 }
 function renderPurchases(){
  if(!purchaseState)return;

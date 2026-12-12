@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 def plain(value):
-    text = re.sub(r'\[\[([^\]]+)\]\]', lambda m: m[1].split('|')[-1].split('/')[-1], str(value or ''))
+    text = re.sub(r'\[\[([^\]]+)\]\]', lambda m: m[1].rsplit('|',1)[1] if '|' in m[1] else m[1].split('/')[-1], str(value or ''))
     text = re.sub(r'\[([^\]]+)\]\([^)]*\)', r'\1', text)
     return re.sub(r'[*`]|<!--.*?-->', '', text).strip()
 
@@ -19,9 +19,11 @@ def section(text, heading):
     lines = text.splitlines()
     start = None
     level = 0
-    for n, line in enumerate(lines):
-        match = re.match(r'^(#{1,6})\s+(.+)$', line)
-        if match and match[2].startswith(heading):
+    headings=[(n,m) for n,line in enumerate(lines) if (m:=re.match(r'^(#{1,6})\s+(.+)$',line)) and m[2].strip().startswith(heading)]
+    exact=[h for h in headings if h[1][2].strip()==heading]
+    if len(exact or headings)!=1:raise ValueError('资料章节已变化，请核对入口')
+    for n, match in (exact or headings):
+        if match:
             start, level = n + 1, len(match[1])
             break
     if start is None:
@@ -154,19 +156,11 @@ class Homepage:
                 sid = plan.get('source')
                 if sid not in documents:
                     continue
-                for row in table_rows(documents[sid][1]):
-                    match = re.fullmatch(r'(\d{1,2})/(\d{1,2})', row[0])
-                    if not match or len(row) < 4:
-                        continue
-                    try:
-                        date = dt.date(int(plan['year']), int(match[1]), int(match[2]))
-                    except (ValueError, KeyError):
-                        continue
-                    if not day <= date <= day + dt.timedelta(days=6):
-                        continue
-                    note = row[4] if len(row) > 4 else ''
-                    uncertain = any(term in note + row[3] for term in ('待确认', '未收到', '未报完成', '未确认'))
-                    schedule.append(dict(id=f'{sid}:{date}', date=date.isoformat(), title=row[3], category=str(plan.get('title', '安排')), summary=note,
+                from desk_evidence import dated_rows
+                try:plan_year=int(plan['year'])
+                except (KeyError,ValueError,TypeError):continue
+                for date,task,note,uncertain in dated_rows(documents[sid][1],day,plan_year):
+                    schedule.append(dict(id=f'{sid}:{date}:{len(schedule)}', date=date.isoformat(), title=task, category=str(plan.get('title','安排')), summary=note,
                                          status='待确认' if uncertain else '原计划', source=sid, available=True))
             primary = config.get('primary_source', '')
             reported = ''
@@ -176,7 +170,14 @@ class Homepage:
                 if match:
                     updated = next((s['updated'] for s in metadata if s['id'] == primary), '')
                     reported = f'{updated[:4] or day.year}-{int(match[1]):02d}-{int(match[2]):02d}'
-            out = dict(configured=True, date=day.isoformat(), reported_until=reported,
+            from desk_evidence import cues
+            primary=config.get('primary_source') or 'exam'
+            meta=next((x for x in metadata if x['id']==primary),{})
+            year=(meta.get('updated') or day.isoformat())[:4]
+            latest,prose=cues(documents.get(primary,('',''))[1],day,int(year))
+            bound={primary}|{p.get('source') for p in config.get('plans',[]) if isinstance(p,dict)}
+            modified=max([self.file.stat().st_mtime]+[x[1]/1e9 for x in stats if x[0] in bound and x[1]])
+            out = dict(local_latest=latest,local_plans=prose,local_source=primary,source_modified=modified,configured=True, date=day.isoformat(), reported_until=reported,
                        stage={k: plain(config.get('stage', {}).get(k))[:250] for k in ('title', 'subtitle', 'focus', 'source')},
                        stages=records('stages'), projects=records('projects'), waiting=records('waiting'), links=records('links'), overview=records('overview'),
                        schedule=sorted(schedule, key=lambda s: s['date']), actions=[s for s in schedule if s['date'] == day.isoformat()], sources=metadata)

@@ -1,34 +1,28 @@
-# Mac 测试版：准备状态与接续验收
+# Workdesk · Apple Silicon Mac 开发预览
 
-**目前没有经过 macOS 实际构建、运行和真机验收的安装包。** Windows 0.2.6 已包含跨平台适配准备，不代表 Mac 可用。本页于 2026-11-13 按本地脚本及既有记录整理，未新增 Mac 测试或产物。
+面向 M 系列、macOS 14 及以上。**尚未在 Mac 上完成真机启动、打包、签名验收或 Apple 公证**，不是正式安装包。仅在 Windows 上核对依赖、代码、逻辑和本地服务。不要把 Windows 配置、账号或整个数据库拷入 Mac。
 
-目标是 Apple Silicon（M 系列）、macOS 14+。Intel／Universal、Developer ID签名、公证、自动更新和跨设备数据同步均未交付。
+## 本地开发包：先试界面，再构建
 
-## 1. 已准备与未证明的事
+把整个 ZIP 复制到 Mac 本地磁盘的可写文件夹，完整解压。保持包内目录结构，不要放进 Obsidian 或云同步目录。推荐先做第一步。
 
-| 已有准备 | 不能据此宣称 |
-|---|---|
-| 独立 `electron-builder.mac.cjs` 与 `package:mac` | 已有可安装 DMG |
-| 固定来源与 SHA256 的 arm64 Python 准备脚本 | 依赖已在 Mac 导入成功 |
-| Mac私人目录、GUI命令发现、Obsidian应用内CLI后备路径 | 用户的 Codex／Obsidian 已配置或登录 |
-| 原生编辑与安全退出菜单、交通灯留白 | Dock、窗口、休眠和键盘真机表现已合格 |
-| CPU/int8 默认、跳过无意义 CUDA 探测 | MPS 或 CUDA 加速已经支持 |
-| 手动 Actions 模板及冒烟脚本 | CI 已启用或检查已经通过 |
+1. **Preview.command**：在 Finder 中打开。首次会比以后慢；先验 SHA256，再从随包的 Electron、Python 和 36 个 wheel 准备运行目录，不要求你预装 Node 或 Python。无需下载 npm 包、浏览器或转写模型。界面使用独立的空白测试资料，适合试首页换位、导航、明暗模式、购买和健康记录。试填内容留在本机预览目录，不导入正式版。此模式不连接真实知识库，禁止抖音登录、同步、入库、模型生成和私人备份恢复。**不是完整功能版**。
+2. **Build.command**：联网构建本机测试版。需要 macOS 命令行开发工具以及可访问 npm、PyPI、Playwright 和打包工具下载源的网络。构建在独立的新目录运行，执行依赖检查、逻辑测试、打包、隐私和签名校验。不提交、不上传、不自动安装，不自动开 GUI 测试。产物位于本轮的 `build.*/project/build/dist-mac/`，名称带 TEST。PyAV 仅在独立测试环境安装，实际视频解码在使用时另行获取。
+3. **首次真机检查**：先用空白目录，不要立刻导入私人记录。试 ⌘1 首页、⌘2 抖音、⌘3 购买、⌘4 健康、⌘, 连接设置（完整构建版）、⌘Q 安全退出。关闭红色窗口按钮只隐藏，点击 Dock 应能恢复。检查未保存表单、休眠唤醒和重新打开。完整构建版可在设置里选 .app 或可执行文件；工具检测到不代表已经登录或启用 CLI。
 
-`scripts/prepare_macos_runtime.py` 当前固定使用 python-build-standalone CPython 3.13.18 arm64及其SHA256；版本与哈希以脚本为准，不建议无验证地换成“最新”。保留上游许可证，依赖沿用锁文件，Chromium须在Mac主机下载，解码组件仍按需获取。
+预览资料目录为 `~/Library/Application Support/workdesk-preview`；构建后的应用默认使用 `~/Library/Application Support/workdesk`。试用不要写入真实敏感资料。首次准备失败请看同级 `preview.*/build.log` 或 `build.*/build.log`；重新解压到新目录可重试。不要公开整个日志或回传已使用的文件夹。遇到系统拦截或签名错误，保留提示，不要禁用系统防护。
 
-2026-11-01 记录：曾下载上游发行档并核对哈希、入口与许可；37个Mac兼容wheel可取得。**这只是可下载性证据，不是Mac导入、启动、打包或入库成功。** 当时 Windows 208项逻辑、185项原生复测通过，不替代Mac运行测试。
+## 开发者：从独立干净源码构建
 
-## 2. 在真正的 Mac 上构建
-
-使用库外干净副本，准备 Node.js 22+ 和构建引导用 Python 3.12+。先明确该副本绝对路径并进入项目根目录，再执行以下命令；不要复制 Windows 的 `node_modules`、`build/runtime` 或私人配置。运行时目录已存在时脚本会停止，不自动覆盖。
+不使用开发包时需 Node 22.12+ 和 Python 3.12+。在全新源码副本根目录执行下述命令。浏览器安装和测试解码器安装都需要联网。最后的原生窗口测试仅在专用 Mac 测试会话执行。
 
 ```bash
 npm ci
 python3 scripts/prepare_macos_runtime.py
-export WORKDESK_PYTHON="$PWD/build/runtime/bin/python3"
+export WORKDESK_PYTHON="$PWD/build/mac-tests/bin/python3"
 export PYTHONDONTWRITEBYTECODE=1
 npm test
+export WORKDESK_PYTHON="$PWD/build/runtime/bin/python3"
 npm run package:mac
 node scripts/audit_payload.cjs build/dist-mac/mac-arm64/Workdesk.app/Contents
 export WORKDESK_HOME="$PWD/build/mac-smoke"

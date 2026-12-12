@@ -1,3 +1,4 @@
+require('./quiet_guard.cjs');
 // Empty synthetic home only. No account, private paths, or model invocation.
 const {app}=require('electron');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
@@ -10,6 +11,7 @@ const check=(name,actual,expected=true)=>{assert.equal(actual,expected,name);che
  try{
   await desk.startup;const w=desk.window,wc=w.webContents,js=code=>wc.executeJavaScript(code);
   check('fresh install starts setup',wc.getURL().endsWith('/desktop/setup.html'));
+  for(let i=0;i<40&&!await js('navigator.windowControlsOverlay.visible');i++)await new Promise(resolve=>setTimeout(resolve,50));
   check('setup has native caption overlay',await js('navigator.windowControlsOverlay.visible'));
   check('setup title integrated with page',await js("getComputedStyle(document.querySelector('.window-chrome')).backgroundColor===getComputedStyle(document.documentElement).backgroundColor"));
   check('setup title can drag',await js("getComputedStyle(document.querySelector('.window-chrome')).getPropertyValue('app-region')"),'drag');
@@ -23,5 +25,8 @@ const check=(name,actual,expected=true)=>{assert.equal(actual,expected,name);che
   await wc.capturePage().then(img=>fs.writeFileSync(path.join(app.getPath('userData'),'native-setup.png'),img.toPNG()));
   fs.writeFileSync(path.join(app.getPath('userData'),'native-setup.json'),JSON.stringify({ok:true,checks},null,2));
   await desk.quit();
- }catch(e){console.error(e.stack);app.exit(1)}
+ }catch(e){
+  fs.writeFileSync(path.join(app.getPath('userData'),'native-setup.json'),JSON.stringify({ok:false,checks,error:e.stack},null,2));
+  app.exit(1);
+ }
 })();

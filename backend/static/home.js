@@ -50,7 +50,7 @@ function homeRows(entries,kind,{compact=false}={}){
 function renderHomepage(){
  if(homeDrag||homeLandingGhosts.size){homeDeferredRender=true;return}
  const data=homeState;if(!data)return;homeDeferredRender=false;
- const head='<header class="home-top"><h1>首页</h1><div class="home-top-actions"><button id="home-reset" class="quiet" title="恢复默认卡片顺序">恢复布局</button><button id="home-refresh" class="home-primary" aria-label="更新知识库摘要，使用Codex额度">'+homeRefresh+'<span>更新摘要</span></button></div></header>';
+ const head='<header class="home-top"><h1>首页</h1><div class="home-top-actions"><button id="home-reset" class="quiet" title="恢复默认卡片顺序">恢复布局</button><button id="local-refresh" class="quiet" title="读取本地记录，不使用模型额度">刷新本地</button><button id="home-refresh" class="home-primary" aria-label="更新知识库摘要，使用Codex额度">'+homeRefresh+'<span>更新摘要</span></button></div></header>';
  const moduleTile=()=>homeTile('douyin','抖音收藏','<div id="home-module-summary"><p class="tile-note">正在读取收藏数据…</p></div>','<a class="home-source quiet module-entry" href="#douyin" data-go-module="douyin" data-go-source="favorites">打开收藏'+homeArrow+'</a><button class="home-source quiet" data-home-queue>处理队列'+homeArrow+'</button>');
  const materialsTile=()=>homeTile('materials','本地素材','<div id="home-material-summary"><p class="tile-note">正在读取素材记录…</p></div>','<a class="home-source quiet module-entry" href="#douyin" data-go-source="local">查看全部素材'+homeArrow+'</a><span>内容记录</span>');
  const healthTile=()=>homeTile('health','个人健康','<div id="home-health-summary"><p class="tile-note">尚未记录体重</p></div>','<a class="home-source quiet module-entry" href="#health" data-go-module="health">查看体重'+homeArrow+'</a>');
@@ -77,21 +77,22 @@ function renderHomepageSummary(){
  if(typeof renderHealthHome==='function')renderHealthHome();
  if(homeDrag)return;
  const target=$('home-module-summary');if(!target)return;if(!state){for(const el of [target,$('home-material-summary')])if(el){el.innerHTML='<p class="tile-note">数据尚未连接，不显示推测数值。</p>';delete el.dataset.content}return}
- const favoriteTotal=state.totals?.favorites||0,done=state.totals?.favorite_saved||0;
- const running=state.jobs.filter(j=>['running','queued'].includes(j.status)).length,review=state.jobs.filter(j=>j.status==='needs_review').length,failed=state.jobs.filter(j=>j.status==='failed').length;
- const latest=state.jobs.filter(j=>j.note&&['completed','skipped'].includes(j.status)).sort((a,b)=>b.updated-a.updated)[0];
+ const favoriteTotal=state.totals?.favorites||0,done=state.totals?.favorite_notes??state.totals?.favorite_saved??0,raw=Math.max(0,(state.totals?.favorite_saved||0)-done);
+ const queued=state.jobs.filter(j=>j.status==='queued').length,running=state.jobs.filter(j=>j.status==='running').length,review=state.jobs.filter(j=>j.status==='needs_review').length,failed=state.jobs.filter(j=>j.status==='failed').length;
+ const latest=state.jobs.filter(j=>j.note&&j.status==='completed').sort((a,b)=>b.updated-a.updated)[0];
  const attention=failed+review;
  const lead=attention
   ?'<button class="home-attention" data-home-queue><strong>'+attention+'</strong><span>项需要你处理</span>'+homeArrow+'</button>'
   :running?'<div class="home-work-key"><strong>'+running+'</strong><span>项正在处理</span></div>'
-  :'<p class="home-clear-state">没有待处理的异常</p>';
- const detail=[failed&&failed+' 项失败',review&&review+' 项待归类',attention&&running&&running+' 项处理中'].filter(Boolean).join(' · ');
+  :queued?'<button class="home-attention" data-home-queue><strong>'+queued+'</strong><span>'+(state.paused?'项已暂停':'项排队中')+'</span>'+homeArrow+'</button>'
+  :'<div class="home-work-key"><strong>'+Math.max(0,favoriteTotal-done)+'</strong><span>条未成笔记</span></div>';
+ const detail=[failed&&failed+' 项失败',review&&review+' 项待归类',attention&&running&&running+' 项处理中',(attention||running)&&queued&&queued+' 项排队'].filter(Boolean).join(' · ');
  const html=lead+(detail?'<p class="tile-evidence">'+detail+'</p>':'')+
-  '<p class="collection-meta home-inventory">'+favoriteTotal+' 条收藏 · '+(favoriteTotal-done)+' 条未入库</p>';
+  '<p class="collection-meta home-inventory">'+favoriteTotal+' 条收藏 · '+done+' 条已成笔记'+(raw?' · '+raw+' 条仅原始':'')+'</p>';
  if(target.dataset.content!==html){target.innerHTML=html;target.dataset.content=html}
  const materialTarget=$('home-material-summary');
  if(materialTarget){
-  const total=state.totals?.total||0,allDone=state.totals?.saved||0;
+  const total=state.totals?.total||0,allDone=state.totals?.notes??state.totals?.saved??0;
   const materialHtml=latest
    ?'<p class="tile-evidence home-material-label">最近入库</p><button class="latest-note quiet" data-open-job="'+esc(latest.id)+'"><strong>'+esc(cleanTitle(findVideo(latest.video)?.title||latest.video_title||'知识笔记'))+'</strong>'+homeArrow+'</button>'
    :'<p class="home-clear-state">'+(total?'暂无最近入库的笔记':'暂无本地素材')+'</p>';
@@ -111,7 +112,13 @@ function refreshHomepage(){
   homeBusy=true;
   try{
    const [data]=await Promise.all([api('home'),typeof refreshPurchases==='function'&&!purchaseState&&!$('purchaseeditor').open?refreshPurchases():Promise.resolve()]);
-   const key=JSON.stringify(data);homeState=data;if(key!==homeFingerprint){renderHomepage();homeFingerprint=key}return true;
+   const key=JSON.stringify(data),reuse=data.configured&&homeState?.configured&&data.stage?.source===homeState.stage?.source&&$('home-current-brief');
+   homeState=data;
+   if(key!==homeFingerprint){
+    if(reuse)renderHomepageSummary();else renderHomepage();
+    homeFingerprint=key;
+   }
+   return true;
   }catch(e){if(!homeState){homeState={configured:false,error:'个人资料读取失败：'+e.message};renderHomepage()}else toast(e.message);return false}
   finally{homeBusy=false}
  })().finally(()=>{homeRefreshPromise=null});return homeRefreshPromise;
@@ -250,6 +257,15 @@ document.addEventListener('click',async e=>{
  if(b.dataset.homeDetail){const [kind,...id]=b.dataset.homeDetail.split(':');showHomeDetail(kind,id.join(':'));return}
  if(b.dataset.homeList){showHomeList(b.dataset.homeList);return}
  if(b.dataset.homeSource){b.disabled=true;try{await api('open_home_note',{source:b.dataset.homeSource})}catch(err){toast(err.message)}finally{b.disabled=false}return}
+ if(b.id==='local-refresh'){
+  b.disabled=true;b.textContent='刷新中…';
+  const before=homeFingerprint;
+  try{
+   const results=await Promise.allSettled([refreshHomepage(),refresh(),refreshPurchases(),refreshHealth()]);
+   toast(results.some(x=>x.status==='rejected'||x.value===false)?'部分来源未更新，请检查连接':before===homeFingerprint?'已核对本地资料，进度无变化':'本地进度已更新');
+  }finally{b.disabled=false;b.textContent='刷新本地'}
+  return;
+ }
  if(b.id==='home-reset'){finishHomeDrag(true);applyHomeOrder(HOME_CARD_IDS,true);await persistHomeOrder();return}
 
 });
@@ -261,3 +277,7 @@ const initialQueueRoute=location.hash==='#queue';
 selectModule(location.hash==='#library'||initialQueueRoute?'douyin':moduleRegistry[location.hash.slice(1)]?location.hash.slice(1):'home',{animate:false});
 if(initialQueueRoute)selectDouyinPage('queue',{focus:false});
 setInterval(()=>{if(!document.hidden&&currentModule==='home')refreshHomepage()},15000);
+
+window.workdesk?.onNavigate?.(id=>{
+ if(!document.body.inert&&!document.querySelector('dialog[open]')&&id!==currentModule)selectModule(id);
+});

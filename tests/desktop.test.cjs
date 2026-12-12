@@ -54,3 +54,33 @@ test('broken JSON recovers last known config without dropping saved data',()=>{
   p.saveConfig(home,next);assert.deepEqual(p.loadConfig(home),next);
  }finally{for(const n of fs.readdirSync(home))fs.unlinkSync(path.join(home,n));fs.rmdirSync(home)}
 });
+
+require('node:test')('private backup round trip rejects tampering and incorrect passwords',async()=>{
+  const check=require('node:assert/strict'),{seal,open}=require('../desktop/private-backup.cjs');
+  const password='synthetic fixture only',input={format:'workdesk-personal/1',text:'合成测试'};
+  const pack=JSON.parse(await seal(JSON.stringify(input),password));
+  check.deepEqual(await open(pack,password),input);
+  await check.rejects(open(pack,'another test phrase'));
+  const b=Buffer.from(pack.blob,'base64');b[30]^=1;
+  await check.rejects(open({...pack,blob:b.toString('base64')},password));
+});
+
+test('Mac accepts only matching app bundles and executable candidates without overwriting preferences',()=>{
+ const {resolveTool,suggestTools}=require('../desktop/mac-platform.cjs');
+ const root=path.resolve('Example Applications');
+ const bundle=path.join(root,'Codex.app'),cli=path.join(bundle,'Contents/Resources/codex');
+ assert.equal(resolveTool('codex_path',bundle,p=>p===cli),cli);
+ assert.equal(resolveTool('codex_path',bundle,()=>false),'');
+ assert.equal(resolveTool('codex_path','relative',()=>true),'');
+ assert.equal(resolveTool('obsidian_path',bundle,()=>true),'');
+ assert.equal(resolveTool('obsidian_path',path.join(root,'Obsidian.app'),()=>true),path.join(root,'Obsidian.app/Contents/MacOS/Obsidian'));
+ const config={codex_path:'unchanged'};
+ const c=suggestTools(config,root,p=>p.endsWith('Obsidian'));
+ assert.equal(c.codex_path,'unchanged');assert.ok(c.obsidian_path);assert.equal(config.obsidian_path,undefined);
+});
+test('Mac menu dispatches exact module IDs and guarded settings and quit',()=>{
+ const calls=[],menu=require('../desktop/mac-platform.cjs').menu({navigate:id=>calls.push(id),settings:()=>calls.push('settings'),quit:()=>calls.push('quit')});
+ for(const item of menu[2].submenu)item.click();
+ for(const item of menu[0].submenu)if(item.accelerator)item.click();
+ assert.deepEqual(calls,['home','douyin','purchases','health','settings','quit']);
+});

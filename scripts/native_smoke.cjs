@@ -1,3 +1,4 @@
+require('./quiet_guard.cjs');
 // Run with Electron, not a renderer test framework; excluded from the installer.
 const {app}=require('electron');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
@@ -98,16 +99,17 @@ function check(name,actual,expected=true){assert.equal(actual,expected,name);che
    }
    await js("$('enqueue').click()");wc.sendInputEvent({type:'keyDown',keyCode:'Escape'});wc.sendInputEvent({type:'keyUp',keyCode:'Escape'});await sleep(80);
    check('Escape safely cancels',await js("!$('enqueueconfirm').open&&selection.size===3"));
-   await js("$('enqueue').click();$('enqueueconfirm').dispatchEvent(new PointerEvent('pointerdown',{pointerId:8,clientX:0,clientY:0}));$('enqueueconfirm').dispatchEvent(new PointerEvent('pointerup',{pointerId:8,clientX:0,clientY:0}))");
+   await js("$('enqueue').click();$('enqueueconfirm').dispatchEvent(new PointerEvent('pointerdown',{pointerId:8,isPrimary:true,clientX:0,clientY:0}));$('enqueueconfirm').dispatchEvent(new PointerEvent('pointerup',{pointerId:8,isPrimary:true,clientX:0,clientY:0}))");
    check('outer backdrop safely cancels',await js("!$('enqueueconfirm').open&&selection.size===3"));
-   await js("window.__requests=[];api=(name,data)=>{if(name!=='enqueue')return window.__queueAPI(name,data);window.__requests.push(data);return new Promise((resolve,reject)=>{window.__resolveQueue=resolve;window.__rejectQueue=reject})};$('enqueue').click();$('enqueue-submit').click();$('enqueue-submit').click()");
+   await js("window.__requests=[];api=(name,data)=>{if(name==='douyin_models')return Promise.resolve({models:{'fixture-vision':['low','high']}});if(name!=='enqueue')return window.__queueAPI(name,data);window.__requests.push(data);return new Promise((resolve,reject)=>{window.__resolveQueue=resolve;window.__rejectQueue=reject})};$('enqueue').click();window.__loadingLocked=$('enqueue-submit').disabled;$('enqueue-submit').click()");check('model catalog gates submit',await js("window.__loadingLocked&&window.__requests.length===0"));await js("$('enqueue-submit').click();$('enqueue-submit').click()");
    check('double submit sends one request',await js("window.__requests.length===1&&$('enqueue-submit').disabled&&$('enqueue-cancel').disabled"));
-   await js("$('enqueueconfirm').dispatchEvent(new Event('cancel',{cancelable:true}));$('enqueueconfirm').dispatchEvent(new PointerEvent('pointerdown',{pointerId:9,clientX:0,clientY:0}));$('enqueueconfirm').dispatchEvent(new PointerEvent('pointerup',{pointerId:9,clientX:0,clientY:0}))");
+   await js("$('enqueueconfirm').dispatchEvent(new Event('cancel',{cancelable:true}));$('enqueueconfirm').dispatchEvent(new PointerEvent('pointerdown',{pointerId:9,isPrimary:true,clientX:0,clientY:0}));$('enqueueconfirm').dispatchEvent(new PointerEvent('pointerup',{pointerId:9,isPrimary:true,clientX:0,clientY:0}))");
    check('in-flight submission stays visible',await js("$('enqueueconfirm').open"));
    await js("window.__rejectQueue(new Error('fixture offline'))");await sleep(80);
    check('request failure preserves selection and retry',await js("$('enqueueconfirm').open&&!$('enqueue-error').hidden&&$('enqueue-error').textContent==='fixture offline'&&selection.size===3&&!$('enqueue-submit').disabled"));
-   await js("$('enqueue-submit').click();window.__resolveQueue({added:['fixture'],skipped:[]})");await sleep(300);
+   await js("$('enqueue-model').value='fixture-vision';$('enqueue-model').dispatchEvent(new Event('change'));$('enqueue-effort').value='high';$('enqueue-submit').click();window.__resolveQueue({added:['fixture'],skipped:[]})");await sleep(300);
    check('success enters queue subpage',await js("!$('enqueueconfirm').open&&selection.size===0&&douyinPage==='queue'&&!$('queuepanel').hidden"));
+   check('explicit model and reasoning effort reach the queue request',await js("window.__requests[1].analysis?.model==='fixture-vision'&&window.__requests[1].analysis.effort==='high'"));
    check('submitted IDs are the confirmed snapshot',await js("JSON.stringify(window.__requests[1].ids)===JSON.stringify(window.__fixtureIDs)"));
    await js("api=window.__queueAPI;true");check('no queue UI console errors',errors.length,0);
    fs.writeFileSync(path.join(fixture,'native-smoke.json'),JSON.stringify({ok:true,checks},null,2));await desk.quit();return;
@@ -457,13 +459,13 @@ function check(name,actual,expected=true){assert.equal(actual,expected,name);che
     const probes=[];
     for(const mode of ['day','night']){
      await js(`paintAppearance('${mode}')`);await sleep(150);
-     for(let run=0;run<4;run++){
+     for(let run=0;run<10;run++){
       const probe=await js(`(async()=>{
        const intervals=[],tasks=[],samples=[],cards=[...document.querySelectorAll('.card')];
        const observer=new PerformanceObserver(list=>tasks.push(...list.getEntries().map(e=>e.duration)));observer.observe({type:'longtask'});
        let last=performance.now(),start=last;toggleNavigation();const activeCards=navigationAnimations.filter(a=>a.effect?.target?.matches('.card')).length;
-       await new Promise(resolve=>{const tick=now=>{intervals.push(now-last);last=now;const r=cards[0].getBoundingClientRect();samples.push([r.left,r.width]);if(now-start<750)requestAnimationFrame(tick);else resolve()};requestAnimationFrame(tick)});
-       observer.disconnect();return {activeCards,frames:intervals.length,max:Math.max(...intervals),over33:intervals.filter(x=>x>33).length,longTasks:tasks,distinct:new Set(samples.map(x=>x.map(n=>Math.round(n)).join(','))).size,identity:cards.every((c,i)=>c===document.querySelectorAll('.card')[i]),clean:!navigationReflow};
+       await new Promise(resolve=>{const tick=()=>{const now=performance.now();intervals.push(now-last);last=now;const r=cards[0].getBoundingClientRect();samples.push([r.left,r.width]);if(now-start<750)requestAnimationFrame(tick);else resolve()};requestAnimationFrame(tick)});
+       observer.disconnect();return {activeCards,first:intervals[0],frames:intervals.length,max:Math.max(...intervals),over50:intervals.filter(x=>x>50).length,over33:intervals.filter(x=>x>33).length,longTasks:tasks,distinct:new Set(samples.map(x=>x.map(n=>Math.round(n)).join(','))).size,identity:cards.every((c,i)=>c===document.querySelectorAll('.card')[i]),clean:!navigationReflow};
       })()`);probes.push({mode,run,...probe});await navigationSettled();
      }
     }
@@ -554,7 +556,7 @@ function check(name,actual,expected=true){assert.equal(actual,expected,name);che
    check('day popup has readable dark ink and light surface',await js("getComputedStyle(document.getElementById('tools')).backgroundColor.startsWith('rgba(248, 248, 248,')&&getComputedStyle(document.getElementById('tools')).color==='rgb(35, 35, 35)'"));
    await wc.capturePage().then(img=>fs.writeFileSync(path.join(fixture,'day-tools.png'),img.toPNG()));
    await js("document.getElementById('tools').close()");
-   check('day home cards share one aluminium material',await js("(()=>{const s=[...document.querySelectorAll('.home-tile')].map(c=>getComputedStyle(c));return s.every(c=>c.backgroundColor==='rgb(227, 227, 227)'&&!c.backgroundImage.includes('data:image'))&&new Set(s.map(c=>c.backgroundImage)).size===1})()"));
+   check('day home cards share one aluminium material',await js("(()=>{const s=[...document.querySelectorAll('.home-tile')].map(c=>getComputedStyle(c));return s.every(c=>c.backgroundColor==='rgb(232, 234, 237)'&&!c.backgroundImage.includes('data:image'))&&new Set(s.map(c=>c.backgroundImage)).size===1})()"));
    for(const [width,height] of [[1440,920],[800,560]]){
     w.setContentSize(width,height);await sleep(180);
     check(`${width}: day home uses its existing responsive layout without horizontal overflow`,await js("(()=>{const ws=document.querySelector('.workspace');return (matchMedia('(max-width:950px) and (max-height:650px)').matches?ws.scrollHeight>ws.clientHeight:ws.scrollHeight<=ws.clientHeight+1)&&document.documentElement.scrollWidth<=innerWidth})()"));
@@ -578,7 +580,7 @@ function check(name,actual,expected=true){assert.equal(actual,expected,name);che
    await sleep(1300);w.minimize();desk.show();await sleep(500);
    check('restore retains library page and selected videos',await js("pageNumber===2&&JSON.stringify([...selection])==="+JSON.stringify(selected)));
    check('day navigation texture is confined to selected rail tile',await js("getComputedStyle(document.querySelector('.module-rail')).backgroundImage==='none'&&getComputedStyle(document.querySelector('.module-panel')).backgroundImage==='none'&&getComputedStyle(document.querySelector('#modules>.rail-button.active'),'::after').backgroundImage.includes('gradient')&&getComputedStyle(document.querySelector('#modules>.rail-button.active'),'::after').opacity==='1'&&[...document.querySelectorAll('.rail-button:not(.active)')].every(e=>getComputedStyle(e).backgroundImage==='none')"));
-   check('day library and sidebar use dark ink',await js("getComputedStyle(document.querySelector('.card-title')).color==='rgb(35, 35, 35)'&&getComputedStyle(document.querySelector('.module-panel')).backgroundColor==='rgb(237, 237, 237)'"));
+   check('day library and sidebar use dark ink',await js("getComputedStyle(document.querySelector('.card-title')).color==='rgb(35, 35, 35)'&&getComputedStyle(document.querySelector('.module-panel')).backgroundColor==='rgb(241, 242, 244)'"));
    await wc.capturePage().then(img=>fs.writeFileSync(path.join(fixture,'day-library.png'),img.toPNG()));
    await js("document.getElementById('queueopen').click()");
    check('day queue matches popup material',await js("getComputedStyle(document.getElementById('queuepanel')).color==='rgb(35, 35, 35)'"));
@@ -602,7 +604,7 @@ function check(name,actual,expected=true){assert.equal(actual,expected,name);che
    }finally{nativeTheme.themeSource=originalTheme}
    await js("document.getElementById('homemodule').click()");await sleep(200);
    check('night navigation texture is confined to selected rail tile',await js("getComputedStyle(document.querySelector('.module-rail')).backgroundImage==='none'&&getComputedStyle(document.querySelector('.module-panel')).backgroundImage==='none'&&getComputedStyle(document.querySelector('#modules>.rail-button.active'),'::after').backgroundImage.includes('gradient')&&getComputedStyle(document.querySelector('#modules>.rail-button.active'),'::after').opacity==='1'&&[...document.querySelectorAll('.rail-button:not(.active)')].every(e=>getComputedStyle(e).backgroundImage==='none')"));
-   check('night metal finish and opacity are preserved',await js("getComputedStyle(document.querySelector('.home-tile')).backgroundColor==='rgb(48, 48, 48)'&&!getComputedStyle(document.querySelector('.home-tile')).backgroundImage.includes('data:image')"));
+   check('night metal finish and opacity are preserved',await js("getComputedStyle(document.querySelector('.home-tile')).backgroundColor==='rgb(37, 38, 41)'&&!getComputedStyle(document.querySelector('.home-tile')).backgroundImage.includes('data:image')"));
    check('opening does not reset tasks or card order',await js('JSON.stringify(state.jobs)')===jobsBefore&&await js('JSON.stringify(homeOrder)')===orderBefore);
    const setupTheme=require('electron').nativeTheme,savedTheme=setupTheme.themeSource;
    try{
@@ -635,9 +637,11 @@ function check(name,actual,expected=true){assert.equal(actual,expected,name);che
   await js(`showPurchaseBrief(${JSON.stringify(purchaseId)})`);
   check('purchase brief shows historical prices and AI provenance',await js("document.getElementById('purchasebrief').open&&document.getElementById('purchase-brief-text').value.includes('2025-01-01')&&document.getElementById('purchase-brief-text').value.includes('AI建议')&&document.getElementById('purchase-brief-text').value.includes('不是实时市场信息')"));
   desk.show();await sleep(200);
+  // A Win32 desktop can still share the user's clipboard. Test the click and selected data, never access the OS clipboard.
+  await js("window.__copyRequest=null;document.execCommand=cmd=>{const a=document.activeElement;window.__copyRequest={cmd,text:a.value.slice(a.selectionStart,a.selectionEnd)};return true};true");
   const copyPoint=await js("(()=>{const r=document.getElementById('purchase-brief-copy').getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()");
   wc.sendInputEvent({type:'mouseMove',...copyPoint});wc.sendInputEvent({type:'mouseDown',...copyPoint,button:'left',clickCount:1});wc.sendInputEvent({type:'mouseUp',...copyPoint,button:'left',clickCount:1});await sleep(200);
-  check('native user click copies context without account or API',(await require('electron').clipboard.readText()).includes('合成购买事项'));
+  check('native click sends the complete selected brief to the isolated clipboard adapter',await js("window.__copyRequest?.cmd==='copy'&&window.__copyRequest.text.includes('合成购买事项')&&window.__copyRequest.text===$('purchase-brief-text').value"));
   await js("document.getElementById('purchasebrief').close()");
   await wc.reload();await sleep(800);
   check('purchase deep route and saved data survive reload',await js("currentModule==='purchases'&&purchaseState.records.some(r=>r.id==="+JSON.stringify(purchaseId)+")"));
@@ -707,7 +711,7 @@ function check(name,actual,expected=true){assert.equal(actual,expected,name);che
    }
   }
   w.setContentSize(1440,920);await sleep(180);await js("applyHomeOrder(HOME_CARD_IDS)");
-  check('native homepage has opaque steel status material',await js("getComputedStyle(document.querySelector('[data-home-card=status]')).backgroundColor==='rgb(48, 48, 48)'&&getComputedStyle(document.querySelector('[data-home-card=status]')).backdropFilter==='none'"));
+  check('native homepage has opaque steel status material',await js("getComputedStyle(document.querySelector('[data-home-card=status]')).backgroundColor==='rgb(37, 38, 41)'&&getComputedStyle(document.querySelector('[data-home-card=status]')).backdropFilter==='none'"));
   check('native homepage header has no date or clock',await js("!document.querySelector('.home-top p,.home-top time')"));
   await js("requestSummary('home')");
   check('native summary source preview opens without calling the model',await js("$('homedetail').open&&Boolean($('summary-generate'))"));

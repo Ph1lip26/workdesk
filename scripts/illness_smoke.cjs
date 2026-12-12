@@ -1,3 +1,4 @@
+require('./quiet_guard.cjs');
 // Native UI and API against synthetic fixture only, never a personal health record.
 const {app}=require('electron');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');

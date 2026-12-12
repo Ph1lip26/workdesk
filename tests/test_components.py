@@ -27,7 +27,10 @@ class DecoderTests(unittest.TestCase):
         self.assertEqual(probe.call_count,3)
         args=install.call_args.args[0]
         self.assertIn('--no-deps',args)
-        self.assertEqual(args[-1],'av==18.0.0')
+        self.assertIn('--require-hashes',args)
+        manifest=Path(args[-1]).read_text()
+        self.assertIn('av==18.0.0',manifest)
+        self.assertIn('--hash=sha256:',manifest)
         target=self.root/'components'
         fresh=Path(args[args.index('--target')+1])
         self.assertEqual(fresh.parent,target)
@@ -85,7 +88,7 @@ class DecoderTests(unittest.TestCase):
         def fail(job):
             service.stop.set();raise components.DecoderUnavailable('fixture failure')
         service.process_job=fail;service.worker()
-        service.store.set_setting.assert_called_once_with('paused','1')
+        service.store.set_pause.assert_called_once_with('shared')
         service.update_job.assert_called_once_with('fixture-job',status='failed',message='fixture failure')
 
 if __name__=='__main__':unittest.main()
